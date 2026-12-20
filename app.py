@@ -3,17 +3,31 @@ import hmac
 import json
 import os
 import urllib.request
+from pathlib import Path
 from urllib.parse import parse_qsl
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 ADMIN_ID = 8995414481
 CHANNEL_USERNAME = "@GRAMKAN"
+BASE_DIR = Path(__file__).resolve().parent
+
+TASKS = [
+    {
+        "id": "sub_gramkan",
+        "title": "Підписатися на @GRAMKAN",
+        "description": "Залишайся підписаним на канал, щоб клеймити нагороди.",
+        "reward": 1,
+        "url": "https://t.me/GRAMKAN",
+        "requires_subscription": True,
+    },
+]
 
 app = FastAPI(title="MAVORA ZONE API")
 app.add_middleware(
@@ -107,6 +121,14 @@ def init_db():
         )
 
 
+@app.get("/", response_class=HTMLResponse)
+def serve_mini_app():
+    index_path = BASE_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path, media_type="text/html; charset=utf-8")
+    return HTMLResponse("<h1>MAVORA ZONE API</h1><p>index.html not found</p>", status_code=200)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -130,6 +152,14 @@ def auth(req: AuthRequest):
                 if req.referrer_id and req.referrer_id != user_id
                 else None
             )
+            if ref_id:
+                ref_exists = conn.execute(
+                    "SELECT 1 FROM users WHERE user_id = %s",
+                    (ref_id,),
+                ).fetchone()
+                if not ref_exists:
+                    ref_id = None
+
             conn.execute(
                 "INSERT INTO users (user_id, username, stars, referred_by) VALUES (%s, %s, 0, %s)",
                 (user_id, username, ref_id),
@@ -150,14 +180,49 @@ def auth(req: AuthRequest):
             (user_id,),
         ).fetchone()
 
+        referrals_count = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE referred_by = %s",
+            (user_id,),
+        ).fetchone()[0]
+
     return {
         "user_id": row[0],
         "username": row[1],
         "stars": row[2],
         "referred_by": row[3],
+        "referrals_count": referrals_count,
         "is_admin": user_id == ADMIN_ID,
         "subscribed_gramkan": check_channel_subscription(user_id),
     }
+
+
+@app.get("/api/tasks")
+def get_tasks(x_telegram_init: str = Header(default="")):
+    user_id = None
+    claimed_ids: set[str] = set()
+    subscribed = False
+
+    if x_telegram_init:
+        tg_user = verify_init_data(x_telegram_init)
+        user_id = int(tg_user["id"])
+        subscribed = check_channel_subscription(user_id)
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT task_id FROM claimed_tasks WHERE user_id = %s",
+                (user_id,),
+            ).fetchall()
+            claimed_ids = {r[0] for r in rows}
+
+    items = []
+    for task in TASKS:
+        items.append(
+            {
+                **task,
+                "claimed": task["id"] in claimed_ids,
+                "subscribed": subscribed if task["requires_subscription"] else True,
+            }
+        )
+    return {"tasks": items, "channel": CHANNEL_USERNAME}
 
 
 @app.post("/api/tasks/claim")
@@ -165,7 +230,11 @@ def claim_task(req: TaskClaimRequest):
     tg_user = verify_init_data(req.init_data)
     user_id = int(tg_user["id"])
 
-    if not check_channel_subscription(user_id):
+    task = next((t for t in TASKS if t["id"] == req.task_id), None)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    if task["requires_subscription"] and not check_channel_subscription(user_id):
         raise HTTPException(
             status_code=403,
             detail=f"Subscribe to {CHANNEL_USERNAME} first",
@@ -187,16 +256,20 @@ def claim_task(req: TaskClaimRequest):
             "INSERT INTO claimed_tasks (user_id, task_id) VALUES (%s, %s)",
             (user_id, req.task_id),
         )
+        reward = int(task["reward"])
         row = conn.execute(
-            "UPDATE users SET stars = stars + 1 WHERE user_id = %s RETURNING stars",
-            (user_id,),
+            "UPDATE users SET stars = stars + %s WHERE user_id = %s RETURNING stars",
+            (reward, user_id),
         ).fetchone()
 
-    return {"ok": True, "task_id": req.task_id, "reward": 1, "stars": row[0]}
+    return {"ok": True, "task_id": req.task_id, "reward": reward, "stars": row[0]}
 
 
 @app.post("/api/admin/stars")
-def admin_adjust_stars(req: AdminAdjustRequest, x_admin_init: str | None = Header(default=None)):
+def admin_adjust_stars(
+    req: AdminAdjustRequest,
+    x_admin_init: str | None = Header(default=None),
+):
     raw_init = x_admin_init or req.init_data
     tg_user = verify_init_data(raw_init)
     if int(tg_user["id"]) != ADMIN_ID:
@@ -212,7 +285,8 @@ def admin_adjust_stars(req: AdminAdjustRequest, x_admin_init: str | None = Heade
             """,
             (req.delta_stars, req.target_user_id),
         ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="User not found")
 
-    return {"user_id": row[0], "stars": row[1]}
+    if not row:
+        raise HTTPException(status_code=404, detail="Target user not found")
+
+    return {"ok": True, "user_id": row[0], "stars": row[1]}
