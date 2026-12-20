@@ -160,7 +160,7 @@ def json_utf8(data: Any, status_code: int = 200) -> JSONResponse:
 
 @app.on_event("startup")
 def on_startup() -> None:
-    init_db()
+    pass
 
 
 @app.get("/")
