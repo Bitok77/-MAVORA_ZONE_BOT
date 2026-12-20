@@ -2,34 +2,37 @@ import hashlib
 import hmac
 import json
 import os
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from urllib.parse import parse_qsl
+from typing import Any
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 ADMIN_ID = 8995414481
-CHANNEL_USERNAME = "@GRAMKAN"
+CHANNEL_USERNAME = "@MavoraDrop"
 BASE_DIR = Path(__file__).resolve().parent
 
 TASKS = [
     {
-        "id": "sub_gramkan",
-        "title": "Підписатися на @GRAMKAN",
-        "description": "Залишайся підписаним на канал, щоб клеймити нагороди.",
+        "id": "sub_mavoradrop",
+        "title": "Subscribe to @MavoraDrop",
+        "description": "Stay subscribed to claim rewards.",
         "reward": 1,
-        "url": "https://t.me/GRAMKAN",
+        "url": "https://t.me/MavoraDrop",
         "requires_subscription": True,
     },
 ]
 
-app = FastAPI(title="MAVORA ZONE API")
+app = FastAPI(title="MAVORA ZONE API", default_response_class=JSONResponse)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -44,189 +47,229 @@ class AuthRequest(BaseModel):
     referrer_id: int | None = None
 
 
-class TaskClaimRequest(BaseModel):
+class ClaimTaskRequest(BaseModel):
     init_data: str
     task_id: str
 
 
-class AdminAdjustRequest(BaseModel):
+class AdminStarsRequest(BaseModel):
     init_data: str
     target_user_id: int
     delta_stars: int
 
 
-def verify_init_data(init_data: str) -> dict:
+def verify_init_data(init_data: str) -> dict[str, Any]:
     if not BOT_TOKEN:
         raise HTTPException(status_code=500, detail="BOT_TOKEN is not configured")
-    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
-    received_hash = pairs.pop("hash", None)
-    if not received_hash:
-        raise HTTPException(status_code=401, detail="Missing hash")
+    if not init_data:
+        raise HTTPException(status_code=401, detail="Missing init_data")
 
-    check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
-    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-    computed_hash = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
+    parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    received_hash = parsed.pop("hash", None)
+    if not received_hash:
+        raise HTTPException(status_code=401, detail="Missing hash in init_data")
+
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
+    computed_hash = hmac.new(
+        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
     if not hmac.compare_digest(computed_hash, received_hash):
         raise HTTPException(status_code=401, detail="Invalid initData signature")
 
-    user_raw = pairs.get("user")
+    user_raw = parsed.get("user")
     if not user_raw:
-        raise HTTPException(status_code=401, detail="Missing user in initData")
-    return json.loads(user_raw)
+        raise HTTPException(status_code=401, detail="Missing user in init_data")
+
+    try:
+        user_obj = json.loads(user_raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=401, detail="Invalid user JSON") from exc
+
+    if "id" not in user_obj:
+        raise HTTPException(status_code=401, detail="Missing user.id")
+
+    return user_obj
+
+
+def get_db_connection():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=500, detail="DATABASE_URL is not configured")
+    try:
+        return psycopg.connect(DATABASE_URL, autocommit=False, connect_timeout=10)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"DB connection failed: {exc}") from exc
+
+
+def init_db() -> None:
+    if not DATABASE_URL:
+        return
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id BIGINT PRIMARY KEY,
+                        username TEXT,
+                        stars INTEGER NOT NULL DEFAULT 0,
+                        referred_by BIGINT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS claimed_tasks (
+                        user_id BIGINT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (user_id, task_id)
+                    );
+                    """
+                )
+            conn.commit()
+    except HTTPException:
+        pass
 
 
 def check_channel_subscription(user_id: int) -> bool:
     if not BOT_TOKEN:
         return False
-    url = (
-        f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember"
-        f"?chat_id={CHANNEL_USERNAME}&user_id={user_id}"
-    )
+    query = urllib.parse.urlencode({"chat_id": CHANNEL_USERNAME, "user_id": user_id})
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember?{query}"
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
-        status = data.get("result", {}).get("status")
-        return status in {"member", "administrator", "creator"}
-    except Exception:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not payload.get("ok"):
+            return False
+        status = (payload.get("result") or {}).get("status", "")
+        return status in {"creator", "administrator", "member", "restricted"}
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
         return False
 
 
-def get_conn():
-    if not DATABASE_URL:
-        raise HTTPException(status_code=500, detail="DATABASE_URL is not configured")
-    return psycopg.connect(DATABASE_URL, autocommit=True)
+def json_utf8(data: Any, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        content=data,
+        status_code=status_code,
+        media_type="application/json; charset=utf-8",
+    )
 
 
 @app.on_event("startup")
-def init_db():
-    if not DATABASE_URL:
-        return
-    with get_conn() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                user_id BIGINT PRIMARY KEY,
-                username TEXT,
-                stars INTEGER NOT NULL DEFAULT 0,
-                referred_by BIGINT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-            CREATE TABLE IF NOT EXISTS claimed_tasks (
-                user_id BIGINT NOT NULL,
-                task_id TEXT NOT NULL,
-                claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                PRIMARY KEY (user_id, task_id)
-            );
-            """
-        )
+def on_startup() -> None:
+    init_db()
 
 
-@app.get("/", response_class=HTMLResponse)
-def serve_mini_app():
+@app.get("/")
+def serve_index():
     index_path = BASE_DIR / "index.html"
-    if index_path.exists():
-        return FileResponse(index_path, media_type="text/html; charset=utf-8")
-    return HTMLResponse("<h1>MAVORA ZONE API</h1><p>index.html not found</p>", status_code=200)
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="index.html not found")
+    return FileResponse(index_path, media_type="text/html; charset=utf-8")
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return json_utf8({"status": "ok", "channel": CHANNEL_USERNAME})
 
 
 @app.post("/api/auth")
-def auth(req: AuthRequest):
+def api_auth(req: AuthRequest):
     tg_user = verify_init_data(req.init_data)
     user_id = int(tg_user["id"])
     username = tg_user.get("username")
+    ref_id = req.referrer_id if (req.referrer_id and req.referrer_id != user_id) else None
 
-    with get_conn() as conn:
-        existing = conn.execute(
-            "SELECT user_id, stars, referred_by FROM users WHERE user_id = %s",
-            (user_id,),
-        ).fetchone()
+    init_db()
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT user_id, stars, referred_by FROM users WHERE user_id = %s", (user_id,))
+            existing = cur.fetchone()
 
-        if not existing:
-            ref_id = (
-                req.referrer_id
-                if req.referrer_id and req.referrer_id != user_id
-                else None
-            )
-            if ref_id:
-                ref_exists = conn.execute(
-                    "SELECT 1 FROM users WHERE user_id = %s",
-                    (ref_id,),
-                ).fetchone()
-                if not ref_exists:
-                    ref_id = None
+            if existing is None:
+                valid_ref = None
+                if ref_id is not None:
+                    cur.execute("SELECT user_id FROM users WHERE user_id = %s", (ref_id,))
+                    if cur.fetchone() is not None:
+                        valid_ref = ref_id
 
-            conn.execute(
-                "INSERT INTO users (user_id, username, stars, referred_by) VALUES (%s, %s, 0, %s)",
-                (user_id, username, ref_id),
-            )
-            if ref_id:
-                conn.execute(
-                    "UPDATE users SET stars = stars + 2 WHERE user_id = %s",
-                    (ref_id,),
+                cur.execute(
+                    """
+                    INSERT INTO users (user_id, username, stars, referred_by)
+                    VALUES (%s, %s, 0, %s)
+                    """,
+                    (user_id, username, valid_ref),
                 )
-        else:
-            conn.execute(
-                "UPDATE users SET username = %s WHERE user_id = %s",
-                (username, user_id),
-            )
+                if valid_ref is not None:
+                    cur.execute(
+                        "UPDATE users SET stars = stars + 2 WHERE user_id = %s",
+                        (valid_ref,),
+                    )
+                stars = 0
+            else:
+                stars = int(existing[1])
+                if username:
+                    cur.execute(
+                        "UPDATE users SET username = %s WHERE user_id = %s",
+                        (username, user_id),
+                    )
 
-        row = conn.execute(
-            "SELECT user_id, username, stars, referred_by FROM users WHERE user_id = %s",
-            (user_id,),
-        ).fetchone()
+            cur.execute("SELECT COUNT(*) FROM users WHERE referred_by = %s", (user_id,))
+            referrals_count = int(cur.fetchone()[0])
+        conn.commit()
 
-        referrals_count = conn.execute(
-            "SELECT COUNT(*) FROM users WHERE referred_by = %s",
-            (user_id,),
-        ).fetchone()[0]
-
-    return {
-        "user_id": row[0],
-        "username": row[1],
-        "stars": row[2],
-        "referred_by": row[3],
-        "referrals_count": referrals_count,
-        "is_admin": user_id == ADMIN_ID,
-        "subscribed_gramkan": check_channel_subscription(user_id),
-    }
+    subscribed = check_channel_subscription(user_id)
+    return json_utf8(
+        {
+            "user_id": user_id,
+            "username": username,
+            "stars": stars,
+            "referrals_count": referrals_count,
+            "subscribed_gramkan": subscribed,
+            "subscribed_channel": subscribed,
+            "channel": CHANNEL_USERNAME,
+            "is_admin": user_id == ADMIN_ID,
+        }
+    )
 
 
 @app.get("/api/tasks")
-def get_tasks(x_telegram_init: str = Header(default="")):
-    user_id = None
+def api_tasks(x_telegram_init: str | None = Header(default=None)):
+    user_id: int | None = None
     claimed_ids: set[str] = set()
     subscribed = False
 
     if x_telegram_init:
-        tg_user = verify_init_data(x_telegram_init)
-        user_id = int(tg_user["id"])
-        subscribed = check_channel_subscription(user_id)
-        with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT task_id FROM claimed_tasks WHERE user_id = %s",
-                (user_id,),
-            ).fetchall()
-            claimed_ids = {r[0] for r in rows}
+        try:
+            tg_user = verify_init_data(x_telegram_init)
+            user_id = int(tg_user["id"])
+            subscribed = check_channel_subscription(user_id)
+            init_db()
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT task_id FROM claimed_tasks WHERE user_id = %s",
+                        (user_id,),
+                    )
+                    claimed_ids = {row[0] for row in cur.fetchall()}
+        except HTTPException:
+            user_id = None
 
     items = []
-    for task in TASKS:
-        items.append(
-            {
-                **task,
-                "claimed": task["id"] in claimed_ids,
-                "subscribed": subscribed if task["requires_subscription"] else True,
-            }
-        )
-    return {"tasks": items, "channel": CHANNEL_USERNAME}
+    for t in TASKS:
+        item = dict(t)
+        item["claimed"] = t["id"] in claimed_ids
+        item["subscribed"] = subscribed if t.get("requires_subscription") else True
+        items.append(item)
+
+    return json_utf8({"tasks": items, "channel": CHANNEL_USERNAME})
 
 
 @app.post("/api/tasks/claim")
-def claim_task(req: TaskClaimRequest):
+def api_claim_task(req: ClaimTaskRequest):
     tg_user = verify_init_data(req.init_data)
     user_id = int(tg_user["id"])
 
@@ -234,59 +277,67 @@ def claim_task(req: TaskClaimRequest):
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    if task["requires_subscription"] and not check_channel_subscription(user_id):
+    if task.get("requires_subscription") and not check_channel_subscription(user_id):
         raise HTTPException(
             status_code=403,
             detail=f"Subscribe to {CHANNEL_USERNAME} first",
         )
 
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO users (user_id, username, stars) VALUES (%s, %s, 0) ON CONFLICT (user_id) DO NOTHING",
-            (user_id, tg_user.get("username")),
-        )
-        already = conn.execute(
-            "SELECT 1 FROM claimed_tasks WHERE user_id = %s AND task_id = %s",
-            (user_id, req.task_id),
-        ).fetchone()
-        if already:
-            raise HTTPException(status_code=409, detail="Task already claimed")
+    init_db()
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO users (user_id, stars) VALUES (%s, 0) ON CONFLICT (user_id) DO NOTHING",
+                (user_id,),
+            )
+            cur.execute(
+                """
+                INSERT INTO claimed_tasks (user_id, task_id)
+                VALUES (%s, %s)
+                ON CONFLICT (user_id, task_id) DO NOTHING
+                RETURNING task_id
+                """,
+                (user_id, task["id"]),
+            )
+            inserted = cur.fetchone()
+            if inserted is None:
+                raise HTTPException(status_code=409, detail="Task already claimed")
 
-        conn.execute(
-            "INSERT INTO claimed_tasks (user_id, task_id) VALUES (%s, %s)",
-            (user_id, req.task_id),
-        )
-        reward = int(task["reward"])
-        row = conn.execute(
-            "UPDATE users SET stars = stars + %s WHERE user_id = %s RETURNING stars",
-            (reward, user_id),
-        ).fetchone()
+            reward = int(task["reward"])
+            cur.execute(
+                "UPDATE users SET stars = stars + %s WHERE user_id = %s RETURNING stars",
+                (reward, user_id),
+            )
+            new_stars = int(cur.fetchone()[0])
+        conn.commit()
 
-    return {"ok": True, "task_id": req.task_id, "reward": reward, "stars": row[0]}
+    return json_utf8({"ok": True, "reward": reward, "stars": new_stars})
 
 
 @app.post("/api/admin/stars")
-def admin_adjust_stars(
-    req: AdminAdjustRequest,
-    x_admin_init: str | None = Header(default=None),
-):
-    raw_init = x_admin_init or req.init_data
-    tg_user = verify_init_data(raw_init)
-    if int(tg_user["id"]) != ADMIN_ID:
+def api_admin_stars(req: AdminStarsRequest):
+    tg_user = verify_init_data(req.init_data)
+    caller_id = int(tg_user["id"])
+    if caller_id != ADMIN_ID:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    with get_conn() as conn:
-        row = conn.execute(
-            """
-            UPDATE users
-            SET stars = GREATEST(0, stars + %s)
-            WHERE user_id = %s
-            RETURNING user_id, stars
-            """,
-            (req.delta_stars, req.target_user_id),
-        ).fetchone()
+    init_db()
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO users (user_id, stars) VALUES (%s, 0) ON CONFLICT (user_id) DO NOTHING",
+                (req.target_user_id,),
+            )
+            cur.execute(
+                """
+                UPDATE users
+                SET stars = GREATEST(0, stars + %s)
+                WHERE user_id = %s
+                RETURNING user_id, stars
+                """,
+                (req.delta_stars, req.target_user_id),
+            )
+            row = cur.fetchone()
+        conn.commit()
 
-    if not row:
-        raise HTTPException(status_code=404, detail="Target user not found")
-
-    return {"ok": True, "user_id": row[0], "stars": row[1]}
+    return json_utf8({"ok": True, "user_id": int(row[0]), "stars": int(row[1])})
