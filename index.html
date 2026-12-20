@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MAVORA ZONE</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background: #0f1115;
+      color: #ffffff;
+    }
+    .box {
+      background: #1a1d24;
+      border-radius: 16px;
+      padding: 20px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+    }
+    p {
+      margin: 0 0 16px;
+      color: #b8c0cc;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      border: 0;
+      border-radius: 12px;
+      font-size: 16px;
+      font-weight: 600;
+      background: #2ea6ff;
+      color: #ffffff;
+      margin-bottom: 10px;
+    }
+    .ref {
+      background: #252a34;
+      padding: 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      word-break: break-all;
+      margin-bottom: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>MAVORA ZONE</h1>
+    <p id="hello">Завантаження...</p>
+    <div class="ref" id="refBox">Посилання з'явиться після входу в Telegram</div>
+    <button onclick="copyRef()">Скопіювати запрошення</button>
+    <button onclick="tg.close()">Закрити</button>
+  </div>
+
+  <script>
+    const tg = window.Telegram.WebApp;
+    tg.ready();
+    tg.expand();
+
+    const user = tg.initDataUnsafe?.user;
+    const botUsername = "MAVORA_ZONE_BOT"; // замініть на нік бота без @
+
+    if (user) {
+      document.getElementById("hello").textContent = `Привіт, ${user.first_name}! ID: ${user.id}`;
+      document.getElementById("refBox").textContent = `https://t.me/${botUsername}?start=ref_${user.id}`;
+    } else {
+      document.getElementById("hello").textContent = "Відкрий це вікно всередині Telegram.";
+    }
+
+    function copyRef() {
+      const text = document.getElementById("refBox").textContent;
+      navigator.clipboard?.writeText(text);
+      tg.showAlert("Скопійовано!");
+    }
+  </script>
+</body>
+</html>
