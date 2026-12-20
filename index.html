@@ -6,76 +6,251 @@
   <title>MAVORA ZONE</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
+    :root {
+      --bg: #0e1117;
+      --card: #161b26;
+      --border: #273043;
+      --text: #f3f6fb;
+      --muted: #9aa7bd;
+      --accent: #4f8cff;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
       margin: 0;
-      padding: 20px;
-      background: #0f1115;
-      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
     }
-    .box {
-      background: #1a1d24;
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 20px;
-    }
-    h1 {
-      margin: 0 0 8px;
-      font-size: 22px;
-    }
-    p {
-      margin: 0 0 16px;
-      color: #b8c0cc;
-    }
-    button {
-      width: 100%;
-      padding: 14px;
-      border: 0;
-      border-radius: 12px;
-      font-size: 16px;
-      font-weight: 600;
-      background: #2ea6ff;
-      color: #ffffff;
-      margin-bottom: 10px;
-    }
-    .ref {
-      background: #252a34;
-      padding: 12px;
-      border-radius: 10px;
-      font-size: 13px;
-      word-break: break-all;
+      padding: 16px;
       margin-bottom: 12px;
     }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .balance { font-size: 28px; font-weight: 700; margin-top: 6px; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+    .tab {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 10px;
+      border-radius: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn {
+      width: 100%;
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 12px;
+      padding: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    .btn.secondary { background: #222b3d; color: var(--text); }
+    .btn:disabled { opacity: 0.55; cursor: default; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      margin-top: 8px;
+    }
+    .status { font-size: 13px; color: var(--warn); margin-top: 8px; white-space: pre-wrap; }
+    .ok { color: var(--ok); }
+    .hidden { display: none; }
+    a.link { color: var(--accent); text-decoration: none; font-size: 14px; }
   </style>
 </head>
 <body>
-  <div class="box">
-    <h1>MAVORA ZONE</h1>
-    <p id="hello">Завантаження...</p>
-    <div class="ref" id="refBox">Посилання з'явиться після входу в Telegram</div>
-    <button onclick="copyRef()">Скопіювати запрошення</button>
-    <button onclick="tg.close()">Закрити</button>
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="muted" id="userLabel">Завантаження...</div>
+        <div class="balance">⭐ <span id="starsBalance">0</span></div>
+      </div>
+      <div class="muted" id="subBadge">Перевірка...</div>
+    </div>
+    <div class="status" id="statusBox"></div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="tasks">Завдання</button>
+    <button class="tab" data-tab="refs">Реферали</button>
+    <button class="tab" data-tab="admin" id="adminTab" style="display:none;">Адмін</button>
+  </div>
+
+  <div id="tab-tasks" class="card">
+    <div id="tasksList" class="muted">Завантаження завдань...</div>
+  </div>
+
+  <div id="tab-refs" class="card hidden">
+    <div>Запрошено друзів: <strong id="refsCount">0</strong></div>
+    <div class="muted" style="margin-top:6px;">Бонус: +2 ⭐ за запрошеного друга.</div>
+    <input id="refLink" readonly />
+    <button class="btn secondary" id="copyRefBtn">Скопіювати посилання</button>
+  </div>
+
+  <div id="tab-admin" class="card hidden">
+    <div class="muted">Зміна балансу зірок (ADMIN)</div>
+    <input id="targetUserId" type="number" placeholder="Telegram ID користувача" />
+    <input id="deltaStars" type="number" placeholder="Зміна (наприклад 5 або -2)" />
+    <button class="btn" id="adminSaveBtn">Оновити баланс</button>
   </div>
 
   <script>
-    const tg = window.Telegram.WebApp;
-    tg.ready();
-    tg.expand();
-
-    const user = tg.initDataUnsafe?.user;
-    const botUsername = "MAVORA_ZONE_BOT"; // замініть на нік бота без @
-
-    if (user) {
-      document.getElementById("hello").textContent = `Привіт, ${user.first_name}! ID: ${user.id}`;
-      document.getElementById("refBox").textContent = `https://t.me/${botUsername}?start=ref_${user.id}`;
-    } else {
-      document.getElementById("hello").textContent = "Відкрий це вікно всередині Telegram.";
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
     }
 
-    function copyRef() {
-      const text = document.getElementById("refBox").textContent;
-      navigator.clipboard?.writeText(text);
-      tg.showAlert("Скопійовано!");
+    const initData = tg?.initData || "";
+    const startParam = tg?.initDataUnsafe?.start_param || "";
+    const referrerId = startParam.startsWith("ref_") ? Number(startParam.replace("ref_", "")) : null;
+
+    let currentUser = null;
+
+    function setStatus(text, isOk = false) {
+      const el = document.getElementById("statusBox");
+      el.textContent = text || "";
+      el.className = isOk ? "status ok" : "status";
     }
+
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const name = btn.dataset.tab;
+        ["tasks", "refs", "admin"].forEach((t) => {
+          document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
+        });
+      });
+    });
+
+    async function loadAuth() {
+      if (!initData) {
+        setStatus("Відкрий MAVORA всередині Telegram, щоб передався initData.");
+        document.getElementById("userLabel").textContent = "Режим браузера";
+        return;
+      }
+
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ init_data: initData, referrer_id: referrerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatus(data.detail || "Помилка авторизації");
+        return;
+      }
+      currentUser = data;
+      document.getElementById("userLabel").textContent = data.username ? `@${data.username}` : `ID ${data.user_id}`;
+      document.getElementById("starsBalance").textContent = data.stars;
+      document.getElementById("refsCount").textContent = data.referrals_count ?? 0;
+
+      const badge = document.getElementById("subBadge");
+      badge.textContent = data.subscribed_gramkan ? "✅ @GRAMKAN" : "⚠️ Не підписаний";
+      badge.className = data.subscribed_gramkan ? "ok" : "muted";
+
+      if (data.is_admin) {
+        document.getElementById("adminTab").style.display = "block";
+      }
+
+      const botUsername = tg?.initDataUnsafe?.receiver?.username || "MAVORA_ZONE_BOT";
+      document.getElementById("refLink").value = `https://t.me/${botUsername}?startapp=ref_${data.user_id}`;
+      setStatus("");
+    }
+
+    async function loadTasks() {
+      const headers = {};
+      if (initData) headers["X-Telegram-Init"] = initData;
+      const res = await fetch("/api/tasks", { headers });
+      const data = await res.json();
+      const wrap = document.getElementById("tasksList");
+      if (!res.ok) {
+        wrap.textContent = data.detail || "Не вдалося завантажити завдання";
+        return;
+      }
+      wrap.innerHTML = "";
+      (data.tasks || []).forEach((t) => {
+        const box = document.createElement("div");
+        box.style.marginBottom = "12px";
+        box.innerHTML = `
+          <div><strong>${t.title}</strong> (+${t.reward} ⭐)</div>
+          <div class="muted" style="margin-top:4px;">${t.description}</div>
+          <div style="margin-top:6px;"><a class="link" href="${t.url}" target="_blank">Відкрити канал</a></div>
+        `;
+        const btn = document.createElement("button");
+        btn.className = "btn";
+        btn.textContent = t.claimed ? "Отримано ✅" : "Перевірити та забрати";
+        btn.disabled = t.claimed || !initData;
+        btn.onclick = async () => {
+          btn.disabled = true;
+          const r = await fetch("/api/tasks/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ init_data: initData, task_id: t.id }),
+          });
+          const j = await r.json();
+          if (!r.ok) {
+            setStatus(j.detail || "Не вдалося забрати нагороду");
+            btn.disabled = false;
+            return;
+          }
+          document.getElementById("starsBalance").textContent = j.stars;
+          setStatus(`Нараховано +${j.reward} ⭐`, true);
+          loadTasks();
+        };
+        box.appendChild(btn);
+        wrap.appendChild(box);
+      });
+    }
+
+    document.getElementById("copyRefBtn").onclick = async () => {
+      const input = document.getElementById("refLink");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        setStatus("Посилання скопійовано", true);
+      } catch {
+        input.select();
+        setStatus("Виділи та скопіюй посилання вручну");
+      }
+    };
+
+    document.getElementById("adminSaveBtn").onclick = async () => {
+      const target_user_id = Number(document.getElementById("targetUserId").value);
+      const delta_stars = Number(document.getElementById("deltaStars").value);
+      const res = await fetch("/api/admin/stars", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ init_data: initData, target_user_id, delta_stars }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatus(data.detail || "Помилка адмін-запиту");
+        return;
+      }
+      setStatus(`Користувач ${data.user_id}: тепер ${data.stars} ⭐`, true);
+      loadAuth();
+    };
+
+    (async () => {
+      await loadAuth();
+      await loadTasks();
+    })();
   </script>
 </body>
 </html>
